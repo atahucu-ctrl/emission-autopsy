@@ -1,0 +1,74 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Emission Autopsy — why did your Bittensor payout change?</title>
+<style>
+:root{--bg:#0b0f14;--card:#131a22;--line:#243140;--tx:#e8eef4;--mut:#93a5b5;--acc:#ffb454;--bad:#ff6b6b;--ok:#4ade80;--warn:#facc15}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.5 system-ui,sans-serif}
+.wrap{max-width:1080px;margin:auto;padding:28px 18px 60px}h1{font-size:34px;margin:0 0 6px}.sub{color:var(--mut);max-width:760px}
+.badge{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:2px 10px;color:var(--acc);font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;margin-top:20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;cursor:pointer;text-align:left;color:var(--tx);width:100%}
+.card:hover{border-color:var(--acc)}.score{font-size:30px;font-weight:800}.bad{color:var(--bad)}.warn{color:var(--warn)}.ok{color:var(--ok)}
+.mut{color:var(--mut);font-size:14px}input,select{background:#0e141c;color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:8px}
+button.act{background:var(--acc);color:#1a1206;border:0;border-radius:9px;padding:9px 14px;font-weight:700;cursor:pointer}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin-top:18px}
+.factor{border-top:1px solid var(--line);padding:10px 0}.bar{height:8px;background:#0e141c;border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;background:var(--acc)}
+pre{white-space:pre-wrap;word-break:break-word;background:#0e141c;padding:12px;border-radius:10px;font-size:13px}
+label{font-size:14px;color:var(--mut);display:grid;gap:4px}.row{display:flex;gap:12px;flex-wrap:wrap;align-items:end}
+</style></head><body><div class="wrap">
+<span class="badge">Bittensor Global Hackathon · Track 2 Tools &amp; Infrastructure</span>
+<h1>Emission Autopsy</h1>
+<p class="sub">Dashboards show your payout moved. This explains <b>why</b> — emission reallocation, miner burn, alpha price, concentration, thin miner sets, deregistration risk — each with evidence, plain-English meaning, and what to check next. Live public data, no key, no wallet.</p>
+<p class="mut" id="status">Loading live data…</p>
+<div class="row"><label>Search subnet<input id="q" placeholder="name or netuid"></label>
+<label>Show<select id="filter"><option value="risk">Highest payout risk</option><option value="all">All subnets</option><option value="healthy">Healthiest</option></select></label></div>
+<div class="grid" id="grid"></div>
+<section class="panel" id="detail" hidden></section>
+<p class="mut">Data: <a href="https://api.taoswap.org/v2/subnets/" style="color:var(--acc)">Taoswap public API</a> (no key). Explainable heuristic, not financial advice. Built by Vinonimous.</p>
+</div>
+<script type="module">
+import {rankAnomalies, autopsy, simulate, proofBundle, sha256Hex} from './lib.mjs';
+let rows=[], source='live Taoswap API', fetchedAt=new Date().toISOString(), selected=null;
+const $=id=>document.getElementById(id), esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const cls=s=>s>=55?'bad':s>=35?'warn':'ok';
+async function load(){
+  try{ const r=await fetch('https://api.taoswap.org/v2/subnets/'); if(!r.ok) throw 0;
+    rows=(await r.json()).results.filter(s=>s.id>0);
+  }catch{ const snap=await (await fetch('./snapshot.json')).json(); rows=snap.results;
+    source='LABELED SNAPSHOT fallback'; fetchedAt=snap.fetchedAt; }
+  $('status').textContent=`${rows.length} subnets · source: ${source} · fetched ${fetchedAt}`;
+  render(); if(rows.length) select(rankAnomalies(rows)[0].netuid,false);
+}
+function render(){
+  let list=rankAnomalies(rows); const q=$('q').value.toLowerCase();
+  if($('filter').value==='healthy') list=[...list].reverse();
+  if(q) list=list.filter(a=>a.name.toLowerCase().includes(q)||String(a.netuid)===q);
+  $('grid').innerHTML=list.slice(0,24).map(a=>`<button class="card" data-id="${a.netuid}">
+    <div class="mut">SN${a.netuid}</div><b>${esc(a.name)}</b>
+    <div class="score ${cls(a.score)}">${a.score}<span class="mut" style="font-size:14px"> /100 risk</span></div>
+    <div>${esc(a.verdict)}</div><div class="mut">Top driver: ${esc(a.topDrivers[0].label)} — ${esc(a.topDrivers[0].evidence)}</div>
+    <div class="mut">Daily emission ≈ ${a.split.dailyTao.toFixed(a.split.dailyTao<0.01?4:2)} τ (miner ${a.split.miner.toFixed(2)} · validator ${a.split.validator.toFixed(2)} · owner ${a.split.owner.toFixed(2)})</div></button>`).join('');
+  document.querySelectorAll('.card').forEach(c=>c.onclick=()=>select(+c.dataset.id));
+}
+function select(id,scroll=true){
+  selected=rows.find(s=>s.id===id); const a=autopsy(selected); const d=$('detail'); d.hidden=false;
+  d.innerHTML=`<h2>SN${a.netuid} ${esc(a.name)} — autopsy</h2>
+  <p><span class="score ${cls(a.score)}">${a.score}/100</span> <b>${esc(a.verdict)}</b></p>
+  <p class="mut">Daily split ≈ miner ${a.split.miner.toFixed(3)} τ · validator ${a.split.validator.toFixed(3)} τ · owner ${a.split.owner.toFixed(3)} τ (emission_value × 7,200 blocks/day × on-chain weights; any remainder is mechanism/other allocation not in these three weights).</p>
+  ${a.factors.map(f=>`<div class="factor"><b>${esc(f.label)}</b> <span class="mut">${f.points.toFixed(1)}/${f.max} pts</span>
+    <div class="bar"><i style="width:${f.points/f.max*100}%"></i></div>
+    <div>Evidence: ${esc(f.evidence)}</div><div class="mut">${esc(f.meaning)}</div><div class="mut">Check next: ${esc(f.check)}</div></div>`).join('')}
+  <h3>Payout shock simulator</h3><div class="row">
+    <label>Role<select id="role"><option>miner</option><option>validator</option><option>owner</option></select></label>
+    <label>Your share of pool %<input id="share" type="number" value="1" min="0" step="0.1"></label>
+    <label>Emission Δ%<input id="ed" type="number" value="-50"></label>
+    <label>Alpha price Δ%<input id="pd" type="number" value="-20"></label>
+    <button class="act" id="sim">Simulate</button></div><p id="simout"></p>
+  <h3>Proof bundle</h3><button class="act" id="proof">Generate + hash proof bundle</button><pre id="proofout"></pre>`;
+  $('sim').onclick=()=>{const r=simulate(selected,{role:$('role').value,sharePct:+$('share').value,emissionDeltaPct:+$('ed').value,priceDeltaPct:+$('pd').value});
+    $('simout').textContent=`Base ≈ ${r.baseDailyTao.toFixed(4)} τ/day → shocked ≈ ${r.shockedDailyTao.toFixed(4)} τ/day (${r.deltaPct.toFixed(1)}%). Miner burn adjustment ×${r.burnAdj.toFixed(2)} applied for miners.`;};
+  $('proof').onclick=async()=>{const b=proofBundle(selected,source,fetchedAt);const text=JSON.stringify(b,null,2);
+    $('proofout').textContent=text+`\nSHA-256: ${await sha256Hex(text)}`;};
+  if(scroll)d.scrollIntoView({behavior:'smooth',block:'start'});
+}
+$('q').oninput=render; $('filter').onchange=render; load();
+</script></body></html>
